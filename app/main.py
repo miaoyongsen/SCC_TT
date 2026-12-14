@@ -87,6 +87,20 @@ def db_connection():
 def initialize_database() -> None:
     with db_connection() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
+        # Upgrade existing monthly tables in place, preserving every old row.
+        names = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name GLOB 'webhook_[0-9][0-9][0-9][0-9][0-9][0-9]'"
+        ).fetchall()
+        for (name,) in names:
+            month = name[len("webhook_"): ]
+            try:
+                table_name(month)
+            except ValueError:
+                continue
+            columns = {row[1] for row in conn.execute(f'PRAGMA table_info("{name}")')}
+            if "logdata" not in columns:
+                conn.execute(f'ALTER TABLE "{name}" ADD COLUMN logdata TEXT')
         conn.commit()
 
 
