@@ -268,7 +268,8 @@ async def receive_webhook(
 
     # Require a single, nonempty logdata field; preserve the raw JSON for readers.
     try:
-        payload = json.loads(body)
+        content = body.decode("utf-8")
+        payload = json.loads(content)
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise HTTPException(status_code=400, detail="request body must be valid UTF-8 JSON")
     if not isinstance(payload, dict):
@@ -278,7 +279,6 @@ async def receive_webhook(
     logdata = payload["logdata"]
     if not isinstance(logdata, str) or not logdata.strip():
         raise HTTPException(status_code=422, detail="logdata must be a nonempty string")
-    content = body.decode("utf-8")
 
     received_dt = now_local()
     received_at = received_dt.isoformat(timespec="milliseconds")
