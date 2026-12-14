@@ -40,18 +40,17 @@ ensure_env() {
     chmod 600 .env
   fi
 
-  # Keep an existing local token. Generate one locally if it is absent or blank.
-  if ! grep -q '^WEBHOOK_TOKEN=.' .env; then
-    "$PYTHON_BIN" - <<'PY'
-from pathlib import Path
-import secrets
-p = Path(".env")
-with p.open("a", encoding="utf-8") as f:
-    f.write(chr(10) + "WEBHOOK_TOKEN=" + secrets.token_urlsafe(48) + chr(10))
-PY
-    chmod 600 .env
-    log "已在服务器本地生成 WEBHOOK_TOKEN，仅保存在 $INSTALL_DIR/.env"
+  # WEBHOOK_TOKEN is a permanent server-local secret, never auto-regenerate it.
+  # Fail before restarting if a deployment points to the wrong or empty .env.
+  local token_lines
+  token_lines="$(grep -c '^WEBHOOK_TOKEN=' .env || true)"
+  if [[ "$token_lines" != "1" ]]; then
+    die "WEBHOOK_TOKEN 必须在 $INSTALL_DIR/.env 中恰好配置一次（当前 $token_lines 次）；已停止更新，未重启服务。"
   fi
+  if ! grep -q '^WEBHOOK_TOKEN=.' .env; then
+    die "WEBHOOK_TOKEN 为空，请先在 $INSTALL_DIR/.env 设置固定 Token；已停止更新，未重启服务。"
+  fi
+  chmod 600 .env
 
   # WAF public token is independent of the existing MSOC webhook token.
   # Keep an existing nonempty WAF_TOKEN unchanged on every update.
