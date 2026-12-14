@@ -7,12 +7,18 @@
 本项目**只负责接收和持久化 Webhook**，不做推送、不做事件去重、不提供查询/统计/管理 API。
 
 - 日志接收接口：`POST /scc_msoc/log`，默认监听 `0.0.0.0:8081`；另提供独立的 WAF 封禁转发接口。
-- 原样保存 UTF-8 请求体；非 UTF-8 二进制内容以 Base64 JSON 包装保存。
+- MSOC 接口只接受 `{"logdata":"非空字符串"}`；拒绝缺失、空白或多余业务参数。
 - 按北京时间自然月自动分表：`webhook_YYYYMM`。
-- 表字段只有：`id`、`content`、`received_at`。
+- 月表字段：`id`、`content`（完整原始 JSON）、`received_at`、`logdata`（新字段）。历史表自动新增可空列，旧数据原样保留。
 - SQLite WAL、`synchronous=FULL`、busy timeout。
 - 有界异步接收队列 + 批量事务写入，降低高流量下逐条提交的开销。
 - **只有数据库批量事务提交成功后，才向发送方返回 HTTP 200**。队列满时施加背压，不丢弃内存队列中的请求；数据库故障返回 HTTP 503。
+
+## MSOC 单参数协议和历史数据兼容
+
+`POST /scc_msoc/log` 需要 JSON Object，且只包含一个非空字符串字段 `logdata`。空白、null、数值、对象和缺失字段返回 422，JSON 语法错误返回 400；Bearer 校验不变。旧六字段请求不再被接收，但历史六字段数据保留不删。
+
+SQLite 仍然按月写入 `webhook_YYYYMM`。新数据的 `content` 保存整个请求 JSON，`logdata` 保存提取的原文；启动时给旧月份表添加可空 `logdata` 列，旧行的 `logdata` 为 NULL，`id`、`content`、`received_at` 完全不变。SCC_CVE 依旧从 `content` 读取，新纪录以 `logdata` 作为正文，旧纪录按原六字段解析。
 
 ## Linux 部署
 
@@ -31,16 +37,16 @@ curl -fsSL https://raw.githubusercontent.com/miaoyongsen/SCC_TT/main/deploy.sh -
 ## 发送示例
 
 ```bash
-curl -X POST http://127.0.0.1:8081/ \
+curl -X POST http://127.0.0.1:8081/scc_msoc/log \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer your-secret' \
-  -d '{"event":"demo","value":123}'
+  -d '{"logdata":"告警详情：发现异常登录\n告警分析：疑似异常访问\n处置建议：检查来源"}'
 ```
 
 成功响应只表示数据已经提交到 SQLite：
 
 ```json
-{"ok":true,"received_at":"2026-11-10T16:00:00.000+08:00"}
+{"ok":true,"received_at":"2026-11-10T16:00:00.000+08:00","persisted":true}
 ```
 
 ## 配置
