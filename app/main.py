@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import os
@@ -97,9 +96,14 @@ def ensure_month_table(conn: sqlite3.Connection, month: str) -> str:
         f'''CREATE TABLE IF NOT EXISTS "{table}" (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             content TEXT NOT NULL,
-            received_at TEXT NOT NULL
+            received_at TEXT NOT NULL,
+            logdata TEXT
         )'''
     )
+    # Non-destructive schema migration for existing monthly tables.
+    columns = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+    if "logdata" not in columns:
+        conn.execute(f'ALTER TABLE "{table}" ADD COLUMN logdata TEXT')
     conn.execute(
         f'CREATE INDEX IF NOT EXISTS "idx_{table}_received_at" '
         f'ON "{table}"(received_at)'
@@ -110,6 +114,7 @@ def ensure_month_table(conn: sqlite3.Connection, month: str) -> str:
 @dataclass
 class PendingItem:
     content: str
+    logdata: str
     received_at: str
     month: str
     future: asyncio.Future[None]
@@ -125,8 +130,8 @@ def persist_batch(items: List[PendingItem]) -> None:
         for item in items:
             table = ensure_month_table(conn, item.month)
             conn.execute(
-                f'INSERT INTO "{table}" (content, received_at) VALUES (?, ?)',
-                (item.content, item.received_at),
+                f'INSERT INTO "{table}" (content, received_at, logdata) VALUES (?, ?, ?)',
+                (item.content, item.received_at, item.logdata),
             )
         conn.commit()
 
@@ -247,19 +252,25 @@ async def receive_webhook(
     if not body:
         raise HTTPException(status_code=400, detail="empty request body")
 
-    # Keep UTF-8 request bodies byte-for-byte as text; preserve binary payloads as base64.
+    # Require a single, nonempty logdata field; preserve the raw JSON for readers.
     try:
-        content = body.decode("utf-8")
-    except UnicodeDecodeError:
-        content = json.dumps(
-            {"_encoding": "base64", "data": base64.b64encode(body).decode("ascii")}
-        )
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="request body must be valid UTF-8 JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="request body must be a JSON object")
+    if set(payload) != {"logdata"}:
+        raise HTTPException(status_code=422, detail="only logdata is supported")
+    logdata = payload["logdata"]
+    if not isinstance(logdata, str) or not logdata.strip():
+        raise HTTPException(status_code=422, detail="logdata must be a nonempty string")
+    content = body.decode("utf-8")
 
     received_dt = now_local()
     received_at = received_dt.isoformat(timespec="milliseconds")
     month = received_dt.strftime("%Y%m")
     future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    item = PendingItem(content, received_at, month, future)
+    item = PendingItem(content, logdata, received_at, month, future)
 
     try:
         # Bounded queue provides backpressure. Do not acknowledge until the
