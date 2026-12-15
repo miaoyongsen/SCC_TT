@@ -9,7 +9,7 @@
 - 日志接收接口：`POST /scc_msoc/log`，默认监听 `0.0.0.0:8081`；另提供独立的 WAF 封禁转发接口。
 - MSOC 接口只接受 `{"logdata":"非空字符串"}`；拒绝缺失、空白或多余业务参数。
 - 按北京时间自然月自动分表：`webhook_YYYYMM`。
-- 月表字段：`id`、`content`（完整原始 JSON）、`received_at`、`logdata`（新字段）。历史表自动新增可空列，旧数据原样保留。
+- 月表使用原始三列：`id`、`content`（完整原始 JSON，含 `logdata`）、`received_at`。旧表及历史记录保持不变。
 - SQLite WAL、`synchronous=FULL`、busy timeout。
 - 有界异步接收队列 + 批量事务写入，降低高流量下逐条提交的开销。
 - **只有数据库批量事务提交成功后，才向发送方返回 HTTP 200**。队列满时施加背压，不丢弃内存队列中的请求；数据库故障返回 HTTP 503。
@@ -18,7 +18,7 @@
 
 `POST /scc_msoc/log` 需要 JSON Object，且只包含一个非空字符串字段 `logdata`。空白、null、数值、对象和缺失字段返回 422，JSON 语法错误返回 400；Bearer 校验不变。旧六字段请求不再被接收，但历史六字段数据保留不删。
 
-SQLite 仍然按月写入 `webhook_YYYYMM`。新数据的 `content` 保存整个请求 JSON，`logdata` 保存提取的原文；启动时给旧月份表添加可空 `logdata` 列，旧行的 `logdata` 为 NULL，`id`、`content`、`received_at` 完全不变。SCC_CVE 依旧从 `content` 读取，新纪录以 `logdata` 作为正文，旧纪录按原六字段解析。
+SQLite 仍然按月写入 `webhook_YYYYMM`。新数据的 `content` 保存完整请求 JSON（包含唯一的 `logdata` 字段）；不再单独创建 `logdata` 列，不迁移历史数据。SCC_CVE 依旧从 `content` 读取，新纪录以 `logdata` 作为正文，旧纪录按原六字段解析。
 
 ## Linux 部署
 
@@ -55,7 +55,7 @@ curl -X POST http://127.0.0.1:8081/scc_msoc/log \
 
 - `PORT`：监听端口，默认 8081。
 - `WEBHOOK_TOKEN`：部署时在服务器本地生成并写入 `.env`；不会从 GitHub 下载，也不会提交到仓库。
-- `MAX_BODY_BYTES`：单个请求最大字节数，默认 10 MiB。
+- `MAX_BODY_BYTES`：单个请求最大字节数，默认 50 MiB（52428800 字节）。超过返回 413；接收采用分块计数，避免无界读取。部署更新时把旧版默认的 10 MiB 升级到 50 MiB，但保留其他自定义限额。
 - `QUEUE_MAX_SIZE`：内存队列上限，默认 5000。
 - `BATCH_SIZE`：单次批量写入最大条数，默认 200。
 - `BATCH_WAIT_MS`：批量等待窗口，默认 10 毫秒。
