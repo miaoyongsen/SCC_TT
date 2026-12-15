@@ -25,15 +25,15 @@ DB_PATH = Path(os.getenv("DB_PATH", str(DATA_DIR / "webhook.db"))).resolve()
 LOG_DIR = Path(os.getenv("LOG_DIR", str(BASE_DIR / "logs"))).resolve()
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8081"))
-MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", str(10 * 1024 * 1024)))
+MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", str(50 * 1024 * 1024)))
 QUEUE_MAX_SIZE = int(os.getenv("QUEUE_MAX_SIZE", "5000"))
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "200"))
 BATCH_WAIT_MS = int(os.getenv("BATCH_WAIT_MS", "10"))
 WEBHOOK_TOKEN = os.getenv("WEBHOOK_TOKEN", "").strip()
 TIMEZONE = ZoneInfo(os.getenv("TIMEZONE", "Asia/Shanghai"))
 
-if QUEUE_MAX_SIZE < 1 or BATCH_SIZE < 1 or BATCH_WAIT_MS < 0:
-    raise ValueError("QUEUE_MAX_SIZE and BATCH_SIZE must be positive; BATCH_WAIT_MS cannot be negative")
+if MAX_BODY_BYTES < 1 or QUEUE_MAX_SIZE < 1 or BATCH_SIZE < 1 or BATCH_WAIT_MS < 0:
+    raise ValueError("MAX_BODY_BYTES, QUEUE_MAX_SIZE and BATCH_SIZE must be positive; BATCH_WAIT_MS cannot be negative")
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -86,21 +86,8 @@ def db_connection():
 
 def initialize_database() -> None:
     with db_connection() as conn:
+        # Keep all existing monthly tables and records unchanged.
         conn.execute("PRAGMA journal_mode = WAL")
-        # Upgrade existing monthly tables in place, preserving every old row.
-        names = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name GLOB 'webhook_[0-9][0-9][0-9][0-9][0-9][0-9]'"
-        ).fetchall()
-        for (name,) in names:
-            month = name[len("webhook_"): ]
-            try:
-                table_name(month)
-            except ValueError:
-                continue
-            columns = {row[1] for row in conn.execute(f'PRAGMA table_info("{name}")')}
-            if "logdata" not in columns:
-                conn.execute(f'ALTER TABLE "{name}" ADD COLUMN logdata TEXT')
         conn.commit()
 
 
@@ -110,14 +97,9 @@ def ensure_month_table(conn: sqlite3.Connection, month: str) -> str:
         f'''CREATE TABLE IF NOT EXISTS "{table}" (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             content TEXT NOT NULL,
-            received_at TEXT NOT NULL,
-            logdata TEXT
+            received_at TEXT NOT NULL
         )'''
     )
-    # Non-destructive schema migration for existing monthly tables.
-    columns = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
-    if "logdata" not in columns:
-        conn.execute(f'ALTER TABLE "{table}" ADD COLUMN logdata TEXT')
     conn.execute(
         f'CREATE INDEX IF NOT EXISTS "idx_{table}_received_at" '
         f'ON "{table}"(received_at)'
@@ -128,7 +110,6 @@ def ensure_month_table(conn: sqlite3.Connection, month: str) -> str:
 @dataclass
 class PendingItem:
     content: str
-    logdata: str
     received_at: str
     month: str
     future: asyncio.Future[None]
@@ -144,8 +125,8 @@ def persist_batch(items: List[PendingItem]) -> None:
         for item in items:
             table = ensure_month_table(conn, item.month)
             conn.execute(
-                f'INSERT INTO "{table}" (content, received_at, logdata) VALUES (?, ?, ?)',
-                (item.content, item.received_at, item.logdata),
+                f'INSERT INTO "{table}" (content, received_at) VALUES (?, ?)',
+                (item.content, item.received_at),
             )
         conn.commit()
 
@@ -260,11 +241,32 @@ async def receive_webhook(
         if not separator or scheme.lower() != "bearer" or supplied_token.strip() != WEBHOOK_TOKEN:
             raise HTTPException(status_code=401, detail="invalid bearer token")
 
-    body = await request.body()
-    if len(body) > MAX_BODY_BYTES:
-        raise HTTPException(status_code=413, detail=f"payload too large; limit is {MAX_BODY_BYTES} bytes")
-    if not body:
+    # Enforce limit while streaming: an oversized client cannot force an
+    # unbounded request.body() allocation before the size check.
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_size = int(content_length)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid Content-Length")
+        if declared_size > MAX_BODY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"payload too large; limit is {MAX_BODY_BYTES} bytes",
+            )
+    chunks = []
+    body_size = 0
+    async for chunk in request.stream():
+        body_size += len(chunk)
+        if body_size > MAX_BODY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"payload too large; limit is {MAX_BODY_BYTES} bytes",
+            )
+        chunks.append(chunk)
+    if body_size == 0:
         raise HTTPException(status_code=400, detail="empty request body")
+    body = b"".join(chunks)
 
     # Require a single, nonempty logdata field; preserve the raw JSON for readers.
     try:
@@ -284,7 +286,7 @@ async def receive_webhook(
     received_at = received_dt.isoformat(timespec="milliseconds")
     month = received_dt.strftime("%Y%m")
     future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    item = PendingItem(content, logdata, received_at, month, future)
+    item = PendingItem(content, received_at, month, future)
 
     try:
         # Bounded queue provides backpressure. Do not acknowledge until the
