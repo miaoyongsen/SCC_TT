@@ -268,12 +268,23 @@ async def receive_webhook(
         raise HTTPException(status_code=400, detail="empty request body")
     body = b"".join(chunks)
 
-    # Require a single, nonempty logdata field; preserve the raw JSON for readers.
+    # Prefer standards-compliant JSON. Some MSOC senders inject raw line
+    # breaks/tabs into the logdata JSON string; accept those control characters
+    # without weakening the one-field/nonempty validation.
     try:
         content = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="request body must be UTF-8")
+    try:
         payload = json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise HTTPException(status_code=400, detail="request body must be valid UTF-8 JSON")
+    except json.JSONDecodeError:
+        try:
+            payload = json.loads(content, strict=False)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="invalid JSON; expected one logdata string")
+        # Normalize accepted multiline payloads to valid JSON so downstream
+        # SCC_CVE json.loads and historical exports continue to work.
+        content = json.dumps(payload, ensure_ascii=False)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=422, detail="request body must be a JSON object")
     if set(payload) != {"logdata"}:
