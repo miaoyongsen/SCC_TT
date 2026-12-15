@@ -52,6 +52,15 @@ ensure_env() {
   fi
   chmod 600 .env
 
+  # Upgrade the original 10 MiB default to 50 MiB without changing
+  # operator-defined custom limits or any authentication credentials.
+  if grep -qx 'MAX_BODY_BYTES=10485760' .env; then
+    sed -i 's/^MAX_BODY_BYTES=10485760$/MAX_BODY_BYTES=52428800/' .env
+    log "MSOC 请求体默认上限已从 10 MiB 调整为 50 MiB"
+  elif ! grep -q '^MAX_BODY_BYTES=' .env; then
+    printf '\nMAX_BODY_BYTES=52428800\n' >> .env
+  fi
+
   # WAF public token is independent of the existing MSOC webhook token.
   # Keep an existing nonempty WAF_TOKEN unchanged on every update.
   if ! grep -q '^WAF_TOKEN=.' .env; then
