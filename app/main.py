@@ -268,30 +268,24 @@ async def receive_webhook(
         raise HTTPException(status_code=400, detail="empty request body")
     body = b"".join(chunks)
 
-    # Prefer standards-compliant JSON. Some MSOC senders inject raw line
-    # breaks/tabs into the logdata JSON string; accept those control characters
-    # without weakening the one-field/nonempty validation.
+    # Accept arbitrary UTF-8 text. Do not validate business fields or require JSON.
+    # Keep the previous best-effort repair of JSON containing literal newlines
+    # and tabs, so older senders continue to work with downstream JSON parsing.
     try:
         content = body.decode("utf-8")
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="request body must be UTF-8")
     try:
-        payload = json.loads(content)
-    except json.JSONDecodeError:
+        json.loads(content)
+    except (ValueError, RecursionError):
         try:
-            payload = json.loads(content, strict=False)
-        except json.JSONDecodeError:
-            raise HTTPException(status_code=400, detail="invalid JSON; expected one logdata string")
-        # Normalize accepted multiline payloads to valid JSON so downstream
-        # SCC_CVE json.loads and historical exports continue to work.
-        content = json.dumps(payload, ensure_ascii=False)
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=422, detail="request body must be a JSON object")
-    if set(payload) != {"logdata"}:
-        raise HTTPException(status_code=422, detail="only logdata is supported")
-    logdata = payload["logdata"]
-    if not isinstance(logdata, str) or not logdata.strip():
-        raise HTTPException(status_code=422, detail="logdata must be a nonempty string")
+            normalized = json.dumps(json.loads(content, strict=False), ensure_ascii=False)
+            normalized.encode("utf-8")
+        except (ValueError, RecursionError):
+            # Non-JSON or malformed text is still a valid log body.
+            pass
+        else:
+            content = normalized
 
     received_dt = now_local()
     received_at = received_dt.isoformat(timespec="milliseconds")
