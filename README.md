@@ -7,7 +7,7 @@
 本项目**只负责接收和持久化 Webhook**，不做推送、不做事件去重、不提供查询/统计/管理 API。
 
 - 日志接收接口：`POST /scc_msoc/log`，默认监听 `0.0.0.0:8081`；另提供独立的 WAF 封禁转发接口。
-- MSOC 接口接收任意非空 UTF-8 请求体，不限制 JSON 结构、业务字段名和字段类型，也支持纯文本。
+- MSOC 接口只接收 UTF-8 JSON 对象，不限制键名、字段数量或 JSON 值类型。
 - 按北京时间自然月自动分表：`webhook_YYYYMM`。
 - 月表使用原始三列：`id`、`content`（完整请求正文）、`received_at`。旧表及历史记录保持不变。
 - SQLite WAL、`synchronous=FULL`、busy timeout。
@@ -16,7 +16,7 @@
 
 ## MSOC 请求体、长文本和历史数据兼容
 
-`POST /scc_msoc/log` 不校验业务字段或强制 JSON 格式；可接收 `{"logdata":"..."}`、多字段 JSON 或纯文本。保留 Bearer 校验（已配置 Token 时）、最大请求体大小、非零字节及 UTF-8 检查。为兼容旧发送方，含未转义换行或制表符的可修复 JSON 仍会规范成合法 JSON；无法解析的正文直接保存，不拒绝。
+`POST /scc_msoc/log` 接收任意 JSON 对象（键值对），包括空对象 `{}`、`{"logdata":"..."}`、多字段对象或包含嵌套对象、数组、数字、布尔值及 null 的对象。没有必填业务字段。纯文本、无法解析的 JSON 返回 400；顶层数组、字符串、数字等非对象 JSON 返回 422。保留 Bearer 校验（已配置 Token 时）、最大请求体大小、非零字节及 UTF-8 检查。为兼容旧发送方，含未转义换行或制表符的可修复 JSON 仍会规范成合法 JSON。
 
 SQLite 仍然按月写入 `webhook_YYYYMM`，`content` 保存完整正文，不新增业务字段列，不迁移历史数据。SCC_CVE 继续从 `content` 读取并处理日志。
 

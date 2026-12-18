@@ -268,24 +268,29 @@ async def receive_webhook(
         raise HTTPException(status_code=400, detail="empty request body")
     body = b"".join(chunks)
 
-    # Accept arbitrary UTF-8 text. Do not validate business fields or require JSON.
-    # Keep the previous best-effort repair of JSON containing literal newlines
-    # and tabs, so older senders continue to work with downstream JSON parsing.
+    # Require a JSON object, but allow arbitrary keys and JSON values.
+    # Preserve old sender compatibility for unescaped newlines and tabs.
     try:
         content = body.decode("utf-8")
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="request body must be UTF-8")
+    def reject_non_json_constant(value: str):
+        raise ValueError("invalid JSON constant: " + value)
+
     try:
-        json.loads(content)
+        payload = json.loads(content, parse_constant=reject_non_json_constant)
     except (ValueError, RecursionError):
         try:
-            normalized = json.dumps(json.loads(content, strict=False), ensure_ascii=False)
-            normalized.encode("utf-8")
+            payload = json.loads(content, strict=False, parse_constant=reject_non_json_constant)
+            content = json.dumps(payload, ensure_ascii=False)
+            try:
+                content.encode("utf-8")
+            except UnicodeEncodeError:
+                content = json.dumps(payload, ensure_ascii=True)
         except (ValueError, RecursionError):
-            # Non-JSON or malformed text is still a valid log body.
-            pass
-        else:
-            content = normalized
+            raise HTTPException(status_code=400, detail="invalid JSON; expected a JSON object")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="request body must be a JSON object")
 
     received_dt = now_local()
     received_at = received_dt.isoformat(timespec="milliseconds")

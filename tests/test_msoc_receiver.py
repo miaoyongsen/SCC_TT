@@ -23,8 +23,8 @@ class ReceiverTests(unittest.TestCase):
                  TestClient(main.app) as client:
                 headers = {"Authorization": "Bearer test-only"}
                 bodies = ['{"logdata":"example"}', '{"title":"another","severity":"High"}',
-                          '{"logdata":{"nested":true},"extra":42}', '{"logdata":null}', '普通文本告警',
-                          '[1,2,3]', 'not valid JSON {',
+                          '{"logdata":{"nested":true},"extra":42}', '{"logdata":null}', '{}',
+                          '{"任意键":[1,2,3],"empty":"","flag":false,"value":0}', '{"":null}',
                           '{"logdata":"first\nsecond"}']
                 stored = []
                 for body in bodies:
@@ -32,6 +32,12 @@ class ReceiverTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                     self.assertTrue(response.json()["persisted"])
                     stored.append(response.json()["received_at"])
+                for body, expected in [
+                    ("普通文本告警", 400), ("not valid JSON {", 400), ('{"value":NaN}', 400),
+                    ("[1,2,3]", 422), ('"text"', 422), ("42", 422), ("null", 422), ("true", 422),
+                ]:
+                    response = client.post("/scc_msoc/log", content=body.encode("utf-8"), headers=headers)
+                    self.assertEqual(response.status_code, expected)
                 self.assertEqual(client.post("/scc_msoc/log", content=b"wrong token").status_code, 401)
                 self.assertEqual(client.post("/scc_msoc/log", content=b"", headers=headers).status_code, 400)
                 self.assertEqual(client.post("/scc_msoc/log", content=b"\xff", headers=headers).status_code, 400)
