@@ -162,6 +162,7 @@ start_service() {
     if "$PYTHON_BIN" -c 'import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' "$PORT"; then
       log "启动成功，PID=$pid，监听端口=$PORT"
       log "日志：$APP_LOG"
+      log "MSOC 接收日志：$LOG_DIR/msoc.log"
       log "HTTP 请求日志：$LOG_DIR/http_requests.log"
       return 0
     fi
@@ -203,7 +204,7 @@ usage() {
   restart  重启服务
   update   拉取最新代码、更新依赖并重启
   status   查看运行状态
-  logs     实时查看日志（HTTP：logs/http_requests.log）
+  logs     实时查看服务和 MSOC 接收日志（HTTP：logs/http_requests.log）
 可通过 SCC_TT_DIR=/自定义路径 指定安装目录（默认：$HOME/SCC_TT）\n可通过 SCC_TT_REPO_URL=仓库克隆地址指定 Git 源（默认 GitHub 官方地址）
 EOF
 }
@@ -244,8 +245,8 @@ case "$ACTION" in
     ;;
   logs)
     mkdir -p "$LOG_DIR"
-    touch "$APP_LOG"
-    tail -n 100 -f "$APP_LOG"
+    touch "$APP_LOG" "$LOG_DIR/msoc.log"
+    tail -n 100 -F "$APP_LOG" "$LOG_DIR/msoc.log"
     ;;
   -h|--help|help)
     usage

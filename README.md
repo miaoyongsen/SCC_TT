@@ -140,3 +140,17 @@ curl -X POST 'https://你的8081域名/waf_ip/update' \\
 - 请限制 `/waf_ip/update` 的公网来源、调用频率，并保证 `SCC_API_TOKEN` 只能被服务器进程读取。
 
 已移除 tcpdump 自动抓包及 NETWORK_DEBUG 配置。常规 HTTP 请求日志继续写入 `logs/http_requests.log`。8081 不再限制 IP 条目数为 100，但单次请求仍受 `block_ip` 20,000 字符校验和 HTTP URL/请求体实际长度限制；SCC 8000 也有相同的 20,000 字符字段限制。
+
+## 在服务器排查 MSOC 告警
+
+在安装目录执行以下命令。若自定义了 LOG_DIR，请替换日志路径。
+
+```bash
+tail -n 100 -F logs/msoc.log
+grep -h '失败' logs/msoc.log | tail -n 50
+grep -hF 'ticket=300-123 ' logs/msoc.log*
+```
+
+每次 POST /scc_msoc/log 先记录收到请求，随后记录入库结果和接收结果。用响应头 X-Request-ID 对照 request_id 可串起同一次请求。只有 SQLite 提交后才记入库成功，table 和 id 可定位原始记录。接收成功表示应用已生成 200 响应，无法确认对方收到响应或后续企业微信推送结果。
+
+日志时间默认 UTC+8。bytes_read 是已读取字节数，提前拒绝时可能为 0。仅提取顶层 ticket_identifier 中符合数字-数字格式的工单号，不输出正文或认证头。单文件 20 MiB，保留 5 份备份。路径或方法错误查 logs/http_requests.log，HTTP 解析阶段错误查 logs/nohup.log。

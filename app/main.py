@@ -7,6 +7,7 @@ import os
 import re
 import time
 import sqlite3
+from uuid import uuid4
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 from starlette.concurrency import run_in_threadpool
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -62,6 +64,32 @@ logger = logging.getLogger("scc_tt")
 
 def now_local() -> datetime:
     return datetime.now(TIMEZONE)
+
+
+msoc_logger = logging.getLogger("scc_tt.msoc")
+msoc_logger.setLevel(logging.INFO)
+msoc_logger.propagate = False
+msoc_file = RotatingFileHandler(
+    LOG_DIR / "msoc.log", maxBytes=20 * 1024 * 1024, backupCount=5, encoding="utf-8",
+)
+msoc_file.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+msoc_logger.addHandler(msoc_file)
+
+
+@dataclass
+class Receipt:
+    request_id: str
+    source: str
+    started: float
+    size: int = 0
+    ticket: str = "-"
+
+    def log(self, level: int, result: str, details: str) -> None:
+        msoc_logger.log(
+            level, "%s %s request_id=%s src=%s ticket=%s bytes_read=%d elapsed_ms=%.1f %s",
+            now_local().isoformat(timespec="milliseconds"), result, self.request_id,
+            self.source, self.ticket, self.size, (time.monotonic() - self.started) * 1000, details,
+        )
 
 
 def table_name(month: str) -> str:
@@ -113,6 +141,8 @@ class PendingItem:
     received_at: str
     month: str
     future: asyncio.Future[None]
+    receipt: Receipt
+    row_id: Optional[int] = None
 
 
 write_queue: asyncio.Queue[Optional[PendingItem]] = asyncio.Queue(maxsize=QUEUE_MAX_SIZE)
@@ -124,10 +154,11 @@ def persist_batch(items: List[PendingItem]) -> None:
     with db_connection() as conn:
         for item in items:
             table = ensure_month_table(conn, item.month)
-            conn.execute(
+            cursor = conn.execute(
                 f'INSERT INTO "{table}" (content, received_at) VALUES (?, ?)',
                 (item.content, item.received_at),
             )
+            item.row_id = cursor.lastrowid
         conn.commit()
 
 
@@ -164,13 +195,22 @@ async def database_writer() -> None:
             await run_in_threadpool(persist_batch, batch)
         except Exception as exc:
             logger.exception("SQLite batch write failed for %s webhook(s)", len(batch))
+            code = getattr(exc, "sqlite_errorname", "-")
+            if isinstance(exc, sqlite3.Error) and str(exc) in {
+                "database is locked", "database or disk is full", "disk I/O error",
+                "unable to open database file", "attempt to write a readonly database",
+            }:
+                code = str(exc)
             for item in batch:
+                item.receipt.log(logging.ERROR, "入库失败", f"status=503 table={table_name(item.month)} "
+                                 f"reason={type(exc).__name__} code={code}")
                 if not item.future.done():
                     item.future.set_exception(exc)
         else:
             logger.info("SQLite batch committed: count=%s remaining_queue=%s", len(batch), write_queue.qsize())
             # Resolve HTTP requests only after SQLite transaction commit succeeds.
             for item in batch:
+                item.receipt.log(logging.INFO, "入库成功", f"table={table_name(item.month)} id={item.row_id}")
                 if not item.future.done():
                     item.future.set_result(None)
         finally:
@@ -236,6 +276,30 @@ async def receive_webhook(
     request: Request,
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> JSONResponse:
+    receipt = Receipt(uuid4().hex, request.client.host if request.client else "unknown", time.monotonic())
+    receipt.log(logging.INFO, "收到请求", "POST /scc_msoc/log")
+    try:
+        response = await process_webhook(request, authorization, receipt)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "X-Request-ID": receipt.request_id}
+        receipt.log(logging.ERROR if exc.status_code >= 500 else logging.WARNING,
+                    "接收失败", f"status={exc.status_code} reason={exc.detail}")
+        raise
+    except ClientDisconnect:
+        receipt.log(logging.WARNING, "接收失败", "reason=client_disconnected")
+        raise
+    except asyncio.CancelledError:
+        receipt.log(logging.WARNING, "请求取消", "reason=request_cancelled")
+        raise
+    except Exception as exc:
+        receipt.log(logging.ERROR, "接收失败", f"status=500 reason={type(exc).__name__}")
+        raise
+    response.headers["X-Request-ID"] = receipt.request_id
+    receipt.log(logging.INFO, "接收成功", f"status={response.status_code}")
+    return response
+
+
+async def process_webhook(request: Request, authorization: Optional[str], receipt: Receipt) -> JSONResponse:
     if WEBHOOK_TOKEN:
         scheme, separator, supplied_token = (authorization or "").partition(" ")
         if not separator or scheme.lower() != "bearer" or supplied_token.strip() != WEBHOOK_TOKEN:
@@ -255,16 +319,15 @@ async def receive_webhook(
                 detail=f"payload too large; limit is {MAX_BODY_BYTES} bytes",
             )
     chunks = []
-    body_size = 0
     async for chunk in request.stream():
-        body_size += len(chunk)
-        if body_size > MAX_BODY_BYTES:
+        receipt.size += len(chunk)
+        if receipt.size > MAX_BODY_BYTES:
             raise HTTPException(
                 status_code=413,
                 detail=f"payload too large; limit is {MAX_BODY_BYTES} bytes",
             )
         chunks.append(chunk)
-    if body_size == 0:
+    if receipt.size == 0:
         raise HTTPException(status_code=400, detail="empty request body")
     body = b"".join(chunks)
 
@@ -292,11 +355,15 @@ async def receive_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=422, detail="request body must be a JSON object")
 
+    ticket = payload.get("ticket_identifier")
+    if isinstance(ticket, str) and re.fullmatch(r"[0-9]{1,20}-[0-9]{1,20}", ticket):
+        receipt.ticket = ticket
+
     received_dt = now_local()
     received_at = received_dt.isoformat(timespec="milliseconds")
     month = received_dt.strftime("%Y%m")
     future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-    item = PendingItem(content, received_at, month, future)
+    item = PendingItem(content, received_at, month, future, receipt)
 
     try:
         # Bounded queue provides backpressure. Do not acknowledge until the

@@ -13,6 +13,35 @@ from app import main
 
 
 class ReceiverTests(unittest.TestCase):
+    def test_receipt_log_matches_commit_and_rejections(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(main, "DB_PATH", Path(directory) / "webhook.db"), \
+             patch.object(main, "WEBHOOK_TOKEN", "test-only"), \
+             patch.object(main, "write_queue", asyncio.Queue(maxsize=10)), \
+             TestClient(main.app) as client, self.assertLogs(main.msoc_logger) as logs:
+            url = "/scc_msoc/log"
+            headers = {"Authorization": "Bearer test-only"}
+            denied = client.post(url, content=b"private")
+            invalid = client.post(url, content=b"private", headers=headers)
+            body = {"ticket_identifier": "300-123", "logdata": "private"}
+            ok = client.post(url, json=body, headers=headers)
+            with patch.object(main, "persist_batch", side_effect=sqlite3.OperationalError("database is locked")):
+                failed = client.post(url, json=body, headers=headers)
+        for response, status, expected in [
+            (denied, 401, "invalid bearer token"), (invalid, 400, "invalid JSON"),
+            (ok, 200, " id=1"), (failed, 503, "database is locked"),
+        ]:
+            self.assertEqual(response.status_code, status)
+            lines = [line for line in logs.output if response.headers["X-Request-ID"] in line]
+            self.assertIn("收到请求", lines[0])
+            self.assertIn(f"status={status}", lines[-1])
+            self.assertIn(expected, " ".join(lines))
+            self.assertEqual("入库成功" in " ".join(lines), status == 200)
+            if status in (200, 503):
+                self.assertIn("ticket=300-123", lines[-1])
+        self.assertNotIn("private", str(logs.output))
+        self.assertNotIn("test-only", str(logs.output))
+
     def test_different_payloads_are_persisted_with_original_schema(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "webhook.db"
