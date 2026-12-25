@@ -61,6 +61,24 @@ request_logger.addHandler(request_file)
 
 logger = logging.getLogger("scc_tt")
 
+# Full authenticated MSOC request bodies live outside the rotating summary log.
+# Restrict access to the service account; do not persist Authorization headers.
+PAYLOAD_DIR = LOG_DIR / "msoc_payloads"
+PAYLOAD_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+try:
+    PAYLOAD_DIR.chmod(0o700)
+except OSError:
+    logger.warning("Could not tighten MSOC payload directory permissions")
+
+def _save_request_body(request_id: str, body: bytes) -> None:
+    """Preserve the sender's exact body for investigation, even if JSON is invalid."""
+    path = PAYLOAD_DIR / (request_id + ".body")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    descriptor = os.open(str(path), flags, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(body)
+
+
 
 def now_local() -> datetime:
     return datetime.now(TIMEZONE)
@@ -276,6 +294,11 @@ async def receive_webhook(
     request: Request,
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> JSONResponse:
+    # Reject unauthorized clients before creating ANY MSOC receipt or body file.
+    if WEBHOOK_TOKEN:
+        scheme, separator, supplied = (authorization or "").partition(" ")
+        if not separator or scheme.lower() != "bearer" or supplied.strip() != WEBHOOK_TOKEN:
+            raise HTTPException(status_code=401, detail="invalid bearer token")
     receipt = Receipt(uuid4().hex, request.client.host if request.client else "unknown", time.monotonic())
     receipt.log(logging.INFO, "收到请求", "POST /scc_msoc/log")
     try:
@@ -330,6 +353,14 @@ async def process_webhook(request: Request, authorization: Optional[str], receip
     if receipt.size == 0:
         raise HTTPException(status_code=400, detail="empty request body")
     body = b"".join(chunks)
+    # Persist body before validation: HTTP 400/422 still has a diagnostic body.
+    # An audit-file problem must not prevent normal webhook delivery.
+    try:
+        await run_in_threadpool(_save_request_body, receipt.request_id, body)
+        receipt.log(logging.INFO, "请求体已记录", f"body_file={receipt.request_id}.body body_bytes={len(body)}")
+    except Exception:
+        logger.exception("Failed to save authenticated MSOC body request_id=%s", receipt.request_id)
+        receipt.log(logging.ERROR, "请求体记录失败", "reason=audit_file_write_failure")
 
     # Require a JSON object, but allow arbitrary keys and JSON values.
     # Preserve old sender compatibility for unescaped newlines and tabs.
