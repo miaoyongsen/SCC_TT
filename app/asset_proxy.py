@@ -55,7 +55,7 @@ async def deliver_asset(params):
     except (httpx.RequestError, httpx.InvalidURL, ValueError):
         return message("资产查询服务连接失败，请检查配置", 502)
     if result.status_code == 413:
-        return message("匹配结果超过 100 条，请缩小查询范围，未推送", 413)
+        return message("匹配结果超过 10 条，请缩小查询范围，未推送", 413)
     if result.status_code in (401, 403):
         return message("SCC 内部鉴权失败", 502)
     if result.status_code == 409:
@@ -72,6 +72,6 @@ async def deliver_asset(params):
         count = receipt["total"]
         if count == 0 and receipt.get("sent") is False:
             return message("未查询到相关资产，未推送", 200)
-        if 1 <= count <= 100 and receipt.get("sent") is True:
+        if 1 <= count <= 10 and receipt.get("sent") is True:
             return message(f"查询成功，匹配 {count} 条资产，已推送至企业微信群。", 200)
     return message("资产推送结果异常，请先检查群消息", 502)

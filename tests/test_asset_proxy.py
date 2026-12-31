@@ -23,6 +23,17 @@ class AssetPushTests(unittest.TestCase):
     def query(self, **params):
         return self.client.get(waf_proxy.PATH, params={"route":"asset","key":"asset-test","search":"服务器",**params})
 
+    def test_mobile_limit(self):
+        with patch.object(httpx.AsyncClient, "post") as post:
+            post.return_value = httpx.Response(200, json={"sent": True, "total": 10})
+            self.assertIn("匹配 10 条", self.query().text)
+            post.return_value = httpx.Response(413)
+            result = self.query()
+            self.assertEqual(result.status_code, 413)
+            self.assertIn("超过 10 条", result.text)
+            post.return_value = httpx.Response(200, json={"sent": True, "total": 11})
+            self.assertEqual(self.query().status_code, 502)
+
     def test_dispatch(self):
         with patch.object(httpx.AsyncClient, "post") as post:
             path = waf_proxy.PATH
