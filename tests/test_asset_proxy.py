@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app import asset_proxy as proxy
 
 
-class AssetDownloadTests(unittest.TestCase):
+class AssetPushTests(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
         app.include_router(proxy.router)
@@ -33,23 +33,34 @@ class AssetDownloadTests(unittest.TestCase):
             self.assertEqual(self.query().status_code, 503)
             post.assert_not_called()
 
-    def test_download_and_fixed_upstream(self):
+    def test_receipt_and_fixed_upstream(self):
         with patch.object(httpx.AsyncClient, "post") as post:
-            post.return_value = httpx.Response(200, content=b"PK\x03\x04test",
-                                               headers={"Content-Type":proxy.XLSX})
-            result = self.query(export="false",size="999",url="http://invalid")
-            self.assertEqual(result.content,b"PK\x03\x04test")
-            self.assertIn("attachment", result.headers["content-disposition"])
+            post.return_value = httpx.Response(200, json={"sent": True, "total": 2, "name":"private"})
+            result = self.query(export="true",size="999",url="http://invalid")
+            self.assertIn("匹配 2 条资产",result.text)
+            self.assertNotIn("private",result.text)
+            self.assertNotIn("content-disposition", result.headers)
             self.assertIn("no-store", result.headers["cache-control"])
             post.assert_awaited_once_with("http://127.0.0.1:8000"+proxy.INTERNAL_PATH,
                 json={"search":"服务器"},headers={"Authorization":"Bearer internal-test"})
 
     def test_upstream_errors(self):
         with patch.object(httpx.AsyncClient, "post") as post:
-            for code, expected in [(204,200),(413,413),(401,502),(302,502),(200,502),(500,502)]:
+            for code, expected in [(204,502),(404,502),(409,409),(413,413),(401,502),(302,502),(200,502),(500,502)]:
                 post.return_value = httpx.Response(code,content=b"private message")
                 result = self.query()
                 self.assertEqual(result.status_code,expected)
                 self.assertNotIn("private message",result.text)
             post.side_effect = httpx.ReadTimeout("timeout")
             self.assertEqual(self.query().status_code,504)
+
+    def test_legacy_url_and_empty_result(self):
+        os.environ["SCC_ASSET_URL"] = "http://127.0.0.1:9000" + proxy.LEGACY_PATH
+        with patch.object(httpx.AsyncClient, "post") as post:
+            post.return_value = httpx.Response(200,json={"sent":False,"total":0})
+            self.client.get(proxy.PATH,params={"key":"asset-test","search":"test"},headers={"Sec-Purpose":"prefetch"})
+            post.assert_not_called()
+            self.assertIn("未推送",self.query().text)
+            self.assertEqual(post.await_args.args[0],"http://127.0.0.1:9000"+proxy.INTERNAL_PATH)
+            post.return_value = httpx.Response(200,json={"sent":False,"total":2})
+            self.assertEqual(self.query().status_code,502)
