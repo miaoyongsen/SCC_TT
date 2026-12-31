@@ -4,11 +4,8 @@ import os
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
-router = APIRouter()
-PATH = "/scc_asset/query"
 INTERNAL_PATH = "/api/v1/mde/inventory/wecom/mobile"
 LEGACY_PATH = "/api/v1/mde/inventory/quick-export"
 HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
@@ -33,13 +30,7 @@ def upstream():
     return parsed._replace(path=INTERNAL_PATH).geturl()
 
 
-@router.get(PATH)
-async def query_asset(request: Request):
-    params = request.query_params
-    # Uvicorn builds the access log from the scope when sending the response.
-    request.scope["query_string"] = b""
-    if any("prefetch" in request.headers.get(k, "").lower() for k in ("purpose", "sec-purpose")):
-        return message("预加载未触发推送", 200)
+async def deliver_asset(params):
     expected = os.getenv("ASSET_TOKEN", "").strip()
     if not expected:
         return message("资产查询未配置", 503)

@@ -51,6 +51,7 @@ class WafProxyTests(unittest.TestCase):
         fake = FakeUpstreamClient(httpx.Response(200, json=result))
         async_client.return_value = fake
         response = self.client.get("/waf_ip/update", params={
+            "route": "waf",
             "block_ip": "192.0.2.25/32",
             "token": "third-party-test-token",
         })
@@ -66,6 +67,7 @@ class WafProxyTests(unittest.TestCase):
         fake = FakeUpstreamClient(httpx.Response(401, json=upstream_error))
         async_client.return_value = fake
         response = self.client.post("/waf_ip/update", json={
+            "route": "waf",
             "block_ip": "192.0.2.25/32,192.0.2.26/32",
             "token": "third-party-test-token",
         })
@@ -78,11 +80,13 @@ class WafProxyTests(unittest.TestCase):
     @patch("app.waf_proxy.httpx.AsyncClient")
     def test_rejects_wrong_token_and_invalid_ip(self, async_client):
         wrong = self.client.get("/waf_ip/update", params={
+            "route": "waf",
             "block_ip": "192.0.2.25",
             "token": "wrong",
         })
         self.assertEqual(wrong.status_code, 401)
         multiple = self.client.get("/waf_ip/update", params={
+            "route": "waf",
             "block_ip": "not-an-ip",
             "token": "third-party-test-token",
         })
@@ -97,6 +101,7 @@ class WafProxyTests(unittest.TestCase):
         for value in cases:
             with self.subTest(value=value):
                 response = self.client.get("/waf_ip/update", params={
+                    "route": "waf",
                     "block_ip": value, "token": "third-party-test-token"
                 })
                 self.assertEqual(response.status_code, 422)
@@ -109,6 +114,7 @@ class WafProxyTests(unittest.TestCase):
         for value in cases:
             with self.subTest(value=value):
                 response = self.client.post("/waf_ip/update", json={
+                    "route": "waf",
                     "block_ip": value, "token": "third-party-test-token"
                 })
                 self.assertEqual(response.status_code, 422)
@@ -119,6 +125,7 @@ class WafProxyTests(unittest.TestCase):
         fake = FakeUpstreamClient(httpx.Response(200, json={"code": 0}))
         async_client.return_value = fake
         response = self.client.get("/waf_ip/update", params={
+            "route": "waf",
             "block_ip": "192.0.2.25/32,192.0.2.26/32,192.0.2.27/32",
             "token": "third-party-test-token",
         })
@@ -132,6 +139,7 @@ class WafProxyTests(unittest.TestCase):
         fake = FakeUpstreamClient(error=httpx.ReadTimeout("timeout"))
         async_client.return_value = fake
         response = self.client.post("/waf_ip/update", json={
+            "route": "waf",
             "block_ip": "192.0.2.25",
             "token": "third-party-test-token",
         })

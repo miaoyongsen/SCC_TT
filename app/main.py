@@ -261,9 +261,6 @@ app = FastAPI(title="SCC_TT Webhook Receiver", version="1.1.0", lifespan=lifespa
 from .waf_proxy import router as waf_router
 app.include_router(waf_router)
 
-from .asset_proxy import router as asset_router
-app.include_router(asset_router)
-
 
 @app.middleware("http")
 async def log_http_requests(request: Request, call_next):

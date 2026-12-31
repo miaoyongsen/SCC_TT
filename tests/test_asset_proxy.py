@@ -6,13 +6,13 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import asset_proxy as proxy
+from app import asset_proxy as proxy, waf_proxy
 
 
 class AssetPushTests(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
-        app.include_router(proxy.router)
+        app.include_router(waf_proxy.router)
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         env = patch.dict(os.environ, ASSET_TOKEN="asset-test", SCC_API_TOKEN="internal-test",
@@ -21,7 +21,27 @@ class AssetPushTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def query(self, **params):
-        return self.client.get(proxy.PATH, params={"key":"asset-test","search":"服务器",**params})
+        return self.client.get(waf_proxy.PATH, params={"route":"asset","key":"asset-test","search":"服务器",**params})
+
+    def test_dispatch(self):
+        with patch.object(httpx.AsyncClient, "post") as post:
+            path = waf_proxy.PATH
+            self.assertEqual(self.client.get("/scc_asset/query").status_code, 404)
+            for route in ["", "other", ["asset","waf"], "waf"]:
+                self.assertEqual(self.query(route=route).status_code, 422)
+            self.assertEqual(self.query(block_ip="192.0.2.1").status_code, 422)
+            waf = {"token":"asset-test", "block_ip":"192.0.2.1"}
+            self.assertEqual(self.client.post(path, json=waf).status_code, 422)
+            with patch.dict(os.environ, WAF_TOKEN="waf-test"):
+                self.assertEqual(self.client.post(path+"?route=waf", json=waf).status_code, 401)
+                self.assertEqual(self.query(key="waf-test").status_code, 403)
+            data = {"route":"asset","key":"asset-test","search":"demo"}
+            self.assertEqual(self.client.post(path+"?route=waf", json=data).status_code, 422)
+            self.assertEqual(self.client.post(path, content='{"route":"asset","route":"waf"}').status_code, 422)
+            post.assert_not_called()
+            post.return_value = httpx.Response(200, json={"sent":True,"total":1})
+            self.assertEqual(self.client.post(path, json=data).status_code, 200)
+            post.assert_awaited_once()
 
     def test_validation(self):
         with patch.object(httpx.AsyncClient, "post") as post:
@@ -36,7 +56,7 @@ class AssetPushTests(unittest.TestCase):
     def test_receipt_and_fixed_upstream(self):
         with patch.object(httpx.AsyncClient, "post") as post:
             post.return_value = httpx.Response(200, json={"sent": True, "total": 2, "name":"private"})
-            result = self.query(export="true",size="999",url="http://invalid")
+            result = self.query()
             self.assertIn("匹配 2 条资产",result.text)
             self.assertNotIn("private",result.text)
             self.assertNotIn("content-disposition", result.headers)
@@ -58,7 +78,7 @@ class AssetPushTests(unittest.TestCase):
         os.environ["SCC_ASSET_URL"] = "http://127.0.0.1:9000" + proxy.LEGACY_PATH
         with patch.object(httpx.AsyncClient, "post") as post:
             post.return_value = httpx.Response(200,json={"sent":False,"total":0})
-            self.client.get(proxy.PATH,params={"key":"asset-test","search":"test"},headers={"Sec-Purpose":"prefetch"})
+            self.client.get(waf_proxy.PATH,params={"route":"asset","key":"asset-test","search":"test"},headers={"Sec-Purpose":"prefetch"})
             post.assert_not_called()
             self.assertIn("未推送",self.query().text)
             self.assertEqual(post.await_args.args[0],"http://127.0.0.1:9000"+proxy.INTERNAL_PATH)

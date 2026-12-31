@@ -6,7 +6,7 @@
 
 本项目**只负责接收和持久化 Webhook**，不做推送、不做事件去重、不提供查询/统计/管理 API。
 
-- 日志接收接口：`POST /scc_msoc/log`，默认监听 `0.0.0.0:8081`；另提供独立的 WAF 封禁转发接口。
+- 日志接收接口：`POST /scc_msoc/log`，默认监听 `0.0.0.0:8081`；另提供手机资产查询与 WAF 封禁统一入口。
 - MSOC 接口只接收 UTF-8 JSON 对象，不限制键名、字段数量或 JSON 值类型。
 - 按北京时间自然月自动分表：`webhook_YYYYMM`。
 - 月表使用原始三列：`id`、`content`（完整请求正文）、`received_at`。旧表及历史记录保持不变。
@@ -95,9 +95,20 @@ bash ~/SCC_TT/deploy.sh update  # 拉取最新代码、更新依赖并重启
 
 接口通过 Bearer Token 校验后，将请求放入有界内存队列，由后台线程批量写入 SQLite。**只有 SQLite 事务成功提交后，接口才返回 HTTP 200**（包含 `persisted=true`）。如果数据库写入失败，接口返回 HTTP 503，不会向发送方谎报持久化成功；队列满时会产生背压，等待队列空间。发送方应对超时或 503 进行重试，并使用事件标识处理可能发生的重复投递。日志中的 `webhook accepted` 表示进入队列，`SQLite batch committed` 表示事务提交完成。
 
-## WAF IP 封禁代理接口
+## 手机资产查询和 WAF 封禁统一入口
 
-新增 `GET /waf_ip/update` 与 `POST /waf_ip/update`，两种方式均支持逗号分隔多个 IP/CIDR。
+统一使用 `/waf_ip/update`，旧地址 `/scc_asset/query` 已移除。GET 将参数放在 URL 中，POST 使用 JSON 正文，也可单独将 `route` 放在 URL 中。`route` 必填且只能出现一次，缺失、未知或混用两种业务的字段返回 422。两套外部密钥保持独立。建议使用 HTTPS 和 POST，避免在访问记录中留下密钥。
+
+| route | 其他必填参数 | 操作 |
+| --- | --- | --- |
+| `asset` | `key`、`search` | 查询资产并推送至企业微信 |
+| `waf` | `token`、`block_ip` | 提交 WAF 封禁申请 |
+
+已有 WAF 调用需补充 `route=waf`。更新时执行 `bash deploy.sh update` 以重启服务。
+
+### WAF 封禁
+
+`route=waf` 时，`GET /waf_ip/update` 与 `POST /waf_ip/update`，两种方式均支持逗号分隔多个 IP/CIDR。
 SCC_TT 只负责验证客户端 WAF Token、验证 IP/CIDR 格式、请求 SCC 8000 的
 `POST /api/v1/waf/requests` 并将其 **JSON 响应和 HTTP 状态码** 直接返回调用方。
 不改动 `/scc_msoc/log`，也不向 SCC_TT 的 SQLite 写 WAF 请求。
@@ -117,6 +128,7 @@ SCC **内网** 地址；确保该链路不经过公开不可信网络。部署�
 
 ```bash
 curl -G 'https://你的8081域名/waf_ip/update' \\
+  --data-urlencode 'route=waf' \\
   --data-urlencode 'block_ip=192.0.2.25/32,192.0.2.26/32' \\
   --data-urlencode 'token=你在8081配置的WAF_TOKEN'
 ```
@@ -126,7 +138,7 @@ curl -G 'https://你的8081域名/waf_ip/update' \\
 ```bash
 curl -X POST 'https://你的8081域名/waf_ip/update' \\
   -H 'Content-Type: application/json' \\
-  -d '{"block_ip":"192.0.2.25/32,192.0.2.26/32","token":"你在8081配置的WAF_TOKEN"}'
+  -d '{"route":"waf","block_ip":"192.0.2.25/32,192.0.2.26/32","token":"你在8081配置的WAF_TOKEN"}'
 ```
 
 成功时返回 SCC 原始 JSON，例如 `{"code":0,"data":{"client_request_id":"scc_is_202611240001","status":"已提交，待回执", ...}}`。
@@ -159,6 +171,6 @@ grep -hF 'ticket=300-123 ' logs/msoc.log*
 
 先更新 SCC 8000 后端，再更新 SCC_TT。新版 deploy.sh 的 install 或 update 会在本机 .env 缺少 ASSET_TOKEN 时生成独立随机值。已有值会保留，显式设为空可禁用查询。修改 .env 后重启服务。
 
-通过 HTTPS 访问 GET /scc_asset/query?key=独立资产查询密钥&search=查询词。请对参数做 URL 编码。查询词与统一资产列表一致，匹配 1 至 100 条时将非空字段自动推送至 SCC「资产类型正则匹配规则」中配置的企业微信群机器人，手机仅显示推送回执。每次主动打开或刷新都会重新发送。无结果返回文字，超过 100 条返回 413，密钥错误返回 403，空查询返回 422。
+通过 HTTPS 访问 GET /waf_ip/update?route=asset&key=独立资产查询密钥&search=查询词。请对参数做 URL 编码。查询词与统一资产列表一致，匹配 1 至 100 条时将非空字段自动推送至 SCC「资产类型正则匹配规则」中配置的企业微信群机器人，手机仅显示推送回执。每次主动打开或刷新都会重新发送。无结果返回文字，超过 100 条返回 413，密钥错误返回 403，空查询返回 422。
 
 内部转发使用已有 SCC_API_TOKEN，默认沿用 SCC_WAF_URL 的协议、主机和端口，未设置时使用 127.0.0.1:8000。需要分开部署时，可在 .env 单独设置 SCC_ASSET_URL，路径使用 /api/v1/mde/inventory/wecom/mobile。旧版 quick-export 配置会自动改用同一主机的推送接口。请避免在浏览器历史和反向代理日志中保留带密钥的链接。
