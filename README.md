@@ -154,3 +154,11 @@ grep -hF 'ticket=300-123 ' logs/msoc.log*
 每次 POST /scc_msoc/log 先记录收到请求，随后记录入库结果和接收结果。用响应头 X-Request-ID 对照 request_id 可串起同一次请求。只有 SQLite 提交后才记入库成功，table 和 id 可定位原始记录。接收成功表示应用已生成 200 响应，无法确认对方收到响应或后续企业微信推送结果。
 
 日志时间默认 UTC+8。bytes_read 是已读取字节数，提前拒绝时可能为 0。仅提取顶层 ticket_identifier 中符合数字-数字格式的工单号，不输出正文或认证头。单文件 20 MiB，保留 5 份备份。路径或方法错误查 logs/http_requests.log，HTTP 解析阶段错误查 logs/nohup.log。
+
+## 手机端资产查询
+
+先更新 SCC 8000 后端，再更新 SCC_TT。新版 deploy.sh 的 install 或 update 会在本机 .env 缺少 ASSET_TOKEN 时生成独立随机值。已有值会保留，显式设为空可禁用查询。修改 .env 后重启服务。
+
+通过 HTTPS 访问 GET /scc_asset/query?key=独立资产查询密钥&search=查询词。请对参数做 URL 编码。查询词与统一资产列表一致，匹配 1 至 100 条时下载完整 69 列 XLSX。无结果返回文字，超过 100 条返回 413，密钥错误返回 403，空查询返回 422。
+
+内部转发使用已有 SCC_API_TOKEN，默认沿用 SCC_WAF_URL 的协议、主机和端口，未设置时使用 127.0.0.1:8000。需要分开部署时，可在 .env 单独设置 SCC_ASSET_URL，路径必须为 /api/v1/mde/inventory/quick-export。请避免在浏览器历史和反向代理日志中保留带密钥的链接。

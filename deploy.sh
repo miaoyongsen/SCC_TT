@@ -83,6 +83,16 @@ PY
     log "已在服务器本地生成 WAF_TOKEN，仅保存在 $INSTALL_DIR/.env"
   fi
 
+  # Independent mobile inventory key. An explicitly empty value disables the route.
+  if ! grep -q '^ASSET_TOKEN=' .env; then
+    "$PYTHON_BIN" - <<'PYASSET'
+import secrets
+with open(".env", "a", encoding="utf-8") as env:
+    env.write("\nASSET_TOKEN=" + secrets.token_hex(32) + "\n")
+PYASSET
+    log "已生成 ASSET_TOKEN，仅保存在 $INSTALL_DIR/.env"
+  fi
+
   # Add new outbound settings without replacing any user-provided values.
   if ! grep -q '^SCC_API_TOKEN=' .env; then
     printf '\nSCC_API_TOKEN=\n' >> .env
